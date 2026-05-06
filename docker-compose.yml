@@ -1,0 +1,473 @@
+name: eventflow
+
+services:
+  gateway:
+    image: nginx:1.27-alpine
+    container_name: gateway
+    depends_on:
+      frontend:
+        condition: service_healthy
+      bff-service:
+        condition: service_started
+      catalog-service:
+        condition: service_started
+      registration-service:
+        condition: service_started
+      notification-service:
+        condition: service_started
+      projection-service:
+        condition: service_started
+    ports:
+      - "8080:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./services/bff-service:/var/www/bff-service:ro
+      - ./services/catalog-service:/var/www/catalog-service:ro
+      - ./services/registration-service:/var/www/registration-service:ro
+      - ./services/notification-service:/var/www/notification-service:ro
+      - ./services/projection-service:/var/www/projection-service:ro
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: ./docker/frontend/Dockerfile
+    container_name: frontend
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+    volumes:
+      - ./services/frontend:/app
+      - frontend-node-modules:/app/node_modules
+    ports:
+      - "3001:3000"
+    depends_on:
+      - bff-service
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
+    networks:
+      - app
+
+  bff-service:
+    build:
+      context: .
+      dockerfile: ./docker/php/Dockerfile
+    container_name: bff-service
+    environment:
+      APP_ENV: dev
+      APP_DEBUG: "1"
+      SERVICE_NAME: bff-service
+    volumes:
+      - ./services/bff-service:/var/www/app
+    depends_on:
+      - redis
+      - rabbitmq
+      - kafka
+      - bff-db
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pidof php-fpm >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: ./docker/php/Dockerfile
+    container_name: catalog-service
+    environment:
+      APP_ENV: dev
+      APP_DEBUG: "1"
+      SERVICE_NAME: catalog-service
+    volumes:
+      - ./services/catalog-service:/var/www/app
+    depends_on:
+      - redis
+      - rabbitmq
+      - kafka
+      - catalog-db
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pidof php-fpm >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  registration-service:
+    build:
+      context: .
+      dockerfile: ./docker/php/Dockerfile
+    container_name: registration-service
+    environment:
+      APP_ENV: dev
+      APP_DEBUG: "1"
+      SERVICE_NAME: registration-service
+    volumes:
+      - ./services/registration-service:/var/www/app
+    depends_on:
+      - redis
+      - rabbitmq
+      - kafka
+      - registration-db
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pidof php-fpm >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: ./docker/php/Dockerfile
+    container_name: notification-service
+    environment:
+      APP_ENV: dev
+      APP_DEBUG: "1"
+      SERVICE_NAME: notification-service
+    volumes:
+      - ./services/notification-service:/var/www/app
+    depends_on:
+      - redis
+      - rabbitmq
+      - kafka
+      - notification-db
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pidof php-fpm >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  projection-service:
+    build:
+      context: .
+      dockerfile: ./docker/php/Dockerfile
+    container_name: projection-service
+    environment:
+      APP_ENV: dev
+      APP_DEBUG: "1"
+      SERVICE_NAME: projection-service
+    volumes:
+      - ./services/projection-service:/var/www/app
+    depends_on:
+      - redis
+      - rabbitmq
+      - kafka
+      - projection-db
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pidof php-fpm >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  notification-worker:
+    build:
+      context: .
+      dockerfile: ./docker/php/Dockerfile
+    container_name: notification-worker
+    profiles: ["workers"]
+    command: >
+      sh -lc "if [ -f bin/console ]; then
+      php bin/console messenger:consume async -vv --time-limit=3600;
+      else
+      echo 'bin/console not found in notification-service; sleeping...';
+      sleep infinity;
+      fi"
+    volumes:
+      - ./services/notification-service:/var/www/app
+    depends_on:
+      - rabbitmq
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pidof php >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  projection-worker:
+    build:
+      context: .
+      dockerfile: ./docker/php/Dockerfile
+    container_name: projection-worker
+    profiles: ["workers"]
+    command: >
+      sh -lc "if [ -f bin/console ]; then
+      php bin/console app:kafka:consume -vv;
+      else
+      echo 'bin/console not found in projection-service; sleeping...';
+      sleep infinity;
+      fi"
+    volumes:
+      - ./services/projection-service:/var/www/app
+    depends_on:
+      - kafka
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pidof php >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  catalog-db:
+    image: postgres:16-alpine
+    container_name: catalog-db
+    environment:
+      POSTGRES_DB: catalog
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "5433:5432"
+    volumes:
+      - catalog-db-data:/var/lib/postgresql/data
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d catalog"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  registration-db:
+    image: postgres:16-alpine
+    container_name: registration-db
+    environment:
+      POSTGRES_DB: registration
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "5434:5432"
+    volumes:
+      - registration-db-data:/var/lib/postgresql/data
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d registration"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  notification-db:
+    image: postgres:16-alpine
+    container_name: notification-db
+    environment:
+      POSTGRES_DB: notification
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "5435:5432"
+    volumes:
+      - notification-db-data:/var/lib/postgresql/data
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d notification"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  projection-db:
+    image: postgres:16-alpine
+    container_name: projection-db
+    environment:
+      POSTGRES_DB: projection
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "5436:5432"
+    volumes:
+      - projection-db-data:/var/lib/postgresql/data
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d projection"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  bff-db:
+    image: postgres:16-alpine
+    container_name: bff-db
+    environment:
+      POSTGRES_DB: bff
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "5437:5432"
+    volumes:
+      - bff-db-data:/var/lib/postgresql/data
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d bff"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: app
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: kafka
+    ports:
+      - "9092:9092"
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://0.0.0.0:9094,CONTROLLER://kafka:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "cub kafka-ready -b localhost:9092 1 20"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: kafka-ui
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_READONLY: "false"
+    ports:
+      - "8081:8080"
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+volumes:
+  catalog-db-data:
+  registration-db-data:
+  notification-db-data:
+  projection-db-data:
+  bff-db-data:
+  redis-data:
+  rabbitmq-data:
+  prometheus-data:
+  grafana-data:
+  frontend-node-modules:
+
+networks:
+  app:
+    driver: bridge

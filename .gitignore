@@ -1,0 +1,52 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE / Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment / secrets
+.env
+.env.local
+.env.*.local
+.env.test
+.env.prod
+.env.production
+.env.development
+*.pem
+*.key
+
+# PHP / Symfony
+vendor/
+var/
+/.phpunit.result.cache
+/.php-cs-fixer.cache
+/.phpactor.json
+/.phpactor/
+coverage/
+
+# Frontend / Next.js
+services/frontend/node_modules/
+services/frontend/.next/
+services/frontend/out/
+services/frontend/.turbo/
+services/frontend/.cache/
+
+# Generic Node artifacts (for future services/packages)
+node_modules/
+.npm/
+.pnpm-store/
+
+# Docker / local runtime artifacts
+docker-data/
+
